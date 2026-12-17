@@ -1,15 +1,19 @@
 package mod.extend.starmap;
 
+import arc.func.Cons;
 import arc.math.Mathf;
 import arc.struct.Seq;
 
 public class HexCoord {
     public int a = 0, b = 0, c = 0;
 
-    static final int[][] neighbors = {
+    public static final int[][] neighbors = {
             {1, -1, 0}, {1, 0, -1}, {0, 1, -1},
             {-1, 1, 0}, {-1, 0, 1}, {0, -1, 1}
     };
+
+    /** Fill.poly edge i borders neighbors[edgeNeighbor[i]]. */
+    public static final int[] edgeNeighbor = {0, 5, 4, 3, 2, 1};
 
     public HexCoord(){}
 
@@ -118,6 +122,28 @@ public class HexCoord {
         }
 
         return result;
+    }
+
+    public static int distance(HexCoord from, HexCoord to){
+        return distance(from.a, from.b, from.c, to.a, to.b, to.c);
+    }
+
+    /** hexSize 1 = center only; 2 = center + 1 ring (7); 3 = + 2 rings (19). */
+    public static boolean withinSize(HexCoord center, HexCoord hex, int hexSize){
+        return hexSize > 0 && distance(center, hex) < hexSize;
+    }
+
+    public static void eachWithin(HexCoord center, int hexSize, Cons<HexCoord> cons){
+        if(hexSize <= 0) return;
+        int r = hexSize - 1;
+        for(int da = -r; da <= r; da++){
+            int bMin = Math.max(-r, -da - r);
+            int bMax = Math.min(r, -da + r);
+            for(int db = bMin; db <= bMax; db++){
+                int dc = -da - db;
+                cons.get(new HexCoord(center.a + da, center.b + db, center.c + dc));
+            }
+        }
     }
 
     public static int distance(int a1, int b1, int c1, int a2, int b2, int c2){

@@ -13,6 +13,7 @@ import arc.graphics.gl.FrameBuffer;
 import arc.input.KeyCode;
 import arc.math.Mathf;
 import arc.math.geom.Rect;
+import arc.math.geom.Vec3;
 import arc.scene.Element;
 import arc.scene.Group;
 import arc.scene.event.ElementGestureListener;
@@ -37,6 +38,7 @@ import mod.extend.starmap.HexCoord;
 import mod.extend.starmap.HexGrid;
 import mod.extend.starmap.HexPlanetMap;
 import arc.func.Cons;
+import arc.struct.ObjectMap;
 import arc.struct.ObjectSet;
 import arc.struct.OrderedMap;
 import arc.struct.Seq;
@@ -45,6 +47,7 @@ import mod.extend.sector.PlanetLogistics;
 import mod.extend.sector.PlanetLogisticsData;
 import mod.extend.type.pad.PadDisplayUI;
 import mod.ModUI;
+import mod.extend.starmap.PlanetPreviewPostProcess;
 import mod.extend.starmap.StarMapPlanetData;
 import mod.extend.starmap.StarMapPlanets;
 
@@ -56,6 +59,7 @@ public class StarMapDialog extends BaseDialog {
     public final HexPlanetMap hexPlanets = new HexPlanetMap();
 
     public @Nullable Planet currentPlanet;
+    public @Nullable HexCoord selectedHex;
     public Table sectorTop = new Table();
 
     public boolean selectingDestination = false;
@@ -72,10 +76,26 @@ public class StarMapDialog extends BaseDialog {
     public @Nullable Texture spaceTexture;
 
     static final int maxPlanetPreviewsMobile = 32;
+    static final int maxPlanetPreviewBufferSize = 512;
+    static final int maxPlanetPreviewBufferSizeMobile = 256;
+    static final int minPlanetPreviewBufferSize = 48;
+
+    public static boolean previewDebug = false;
+    static final Color previewDebugBorderColor = Color.valueOf("cccccc");
 
     final OrderedMap<PlanetPreviewKey, FrameBuffer> planetPreviews = new OrderedMap<>();
+    final ObjectMap<Planet, Boolean> previewVisibility = new ObjectMap<>();
+    final ObjectMap<Planet, Seq<Planet>> previewSavedChildren = new ObjectMap<>();
+    final ObjectMap<Planet, Float> previewClipRadii = new ObjectMap<>();
+    final ObjectMap<Planet, Vec3> previewPositions = new ObjectMap<>();
     final PlanetParams planetPreview = new PlanetParams();
+    final Vec3 previewSavedPlanetPos = new Vec3();
+    final Vec3 previewSavedStarPos = new Vec3();
+    float previewSavedRootClip = -1f;
     long lastPreviewClearTime;
+
+    final Seq<HexCoord> highlightHexes = new Seq<>();
+    final ObjectSet<String> highlightHexKeys = new ObjectSet<>();
 
     public StarMapDialog() {
         super("", Styles.defaultDialog);
@@ -156,7 +176,9 @@ public class StarMapDialog extends BaseDialog {
         rebuildButtons();
         if (!selectingDestination) {
             currentPlanet = null;
+            selectedHex = null;
         }
+        clearPlanetPreviews();
         refreshStarmapLogistics();
         updateSelectedPlanet();
 
@@ -184,7 +206,9 @@ public class StarMapDialog extends BaseDialog {
         currentPlanet = from != null ? from.planet : null;
         show();
         if (from != null) {
-            view.focusHex(hexPlanets.planetCoord(from.planet));
+            HexCoord hex = hexPlanets.planetCoord(from.planet);
+            if (hex != null) selectedHex = new HexCoord(hex.a, hex.b, hex.c);
+            view.focusHex(hex);
         }
     }
 
@@ -271,11 +295,15 @@ public class StarMapDialog extends BaseDialog {
         }
     }
 
+    static String formatHexCoord(HexCoord hex) {
+        return "<" + hex.a + ", " + hex.b + ", " + hex.c + ">";
+    }
+
     void updateSelectedPlanet() {
         Planet planet = currentPlanet;
         Table stable = sectorTop;
 
-        if (planet == null) {
+        if (planet == null && selectedHex == null) {
             stable.clear();
             stable.visible = selectingDestination;
             if (selectingDestination) {
@@ -289,12 +317,20 @@ public class StarMapDialog extends BaseDialog {
         stable.clear();
         stable.background(Styles.black6);
 
-        Sector sector = isStarmapPlanet(planet) ? resolveSector(planet) : null;
+        Sector sector = planet != null && isStarmapPlanet(planet) ? resolveSector(planet) : null;
+        HexCoord hex = selectedHex != null ? selectedHex : (planet != null ? hexPlanets.planetCoord(planet) : null);
 
         stable.table(title -> {
-            title.add("[accent]" + planet.localizedName).padLeft(3).row();
-            if (sector != null) {
-                title.add(sector.name()).color(Pal.gray).padLeft(3).row();
+            if (planet != null) {
+                title.add("[accent]" + planet.localizedName).padLeft(3).row();
+                if (sector != null) {
+                    title.add(sector.name()).color(Pal.gray).padLeft(3).row();
+                }
+            } else {
+                title.add(Core.bundle.get("starmap.empty")).color(Pal.gray).padLeft(3).row();
+            }
+            if (hex != null) {
+                title.add(formatHexCoord(hex)).color(Pal.gray).padLeft(3).row();
             }
         }).pad(0).row();
         stable.image().color(Pal.accent).fillX().height(3f).pad(3f).row();
@@ -313,11 +349,126 @@ public class StarMapDialog extends BaseDialog {
             stable.button("@sectors.launch", Icon.upOpen, this::confirmSectorSelect)
                     .disabled(currentPlanet == null || !isSelectableDestination(currentPlanet, selectFrom) || exceedsMaxPath())
                     .size(200f, 54f).bottom().row();
-        } else {
+        } else if (planet != null) {
             stable.button("View Planet", Icon.eye, () -> {
                 ui.planet.viewPlanet(planet, false);
                 this.hide();
             }).size(200f, 54f).bottom();
+        }
+    }
+
+    void clearPlanetPreviews() {
+        planetPreviews.each((key, buffer) -> buffer.dispose());
+        planetPreviews.clear();
+    }
+
+    float previewSunAngle(Planet planet) {
+        if (planet.parent == null) return 0f;
+
+        StarMapPlanetData data = StarMapPlanets.get(planet);
+        StarMapPlanetData starData = StarMapPlanets.get(planet.solarSystem);
+        if (data == null || starData == null) return 0f;
+
+        hexGrid.hexToWorld(data.hexCoord(), 0f, 0f, Tmp.v1);
+        hexGrid.hexToWorld(starData.hexCoord(), 0f, 0f, Tmp.v2);
+        return Mathf.angle(Tmp.v2.x - Tmp.v1.x, Tmp.v2.y - Tmp.v1.y);
+    }
+
+    void setPreviewLightPosition(Planet planet, Planet root) {
+        StarMapPlanetData data = StarMapPlanets.get(planet);
+        StarMapPlanetData starData = StarMapPlanets.get(root);
+        if (data == null || starData == null) {
+            root.position.set(0f, 0f, -10f);
+            return;
+        }
+
+        float rad = previewSunAngle(planet) * Mathf.degRad;
+        root.position.set(Mathf.cos(rad) * 10f, 0f, -Mathf.sin(rad) * 10f);
+    }
+
+    void beginPlanetPreview(Planet planet) {
+        previewVisibility.clear();
+        previewSavedChildren.clear();
+        previewClipRadii.clear();
+        previewPositions.clear();
+
+        Planet root = planet.solarSystem;
+
+        Seq<Planet> chain = new Seq<>();
+        for (Planet node = planet; node != null; node = node.parent) {
+            chain.add(node);
+        }
+        chain.reverse();
+
+        ObjectSet<Planet> chainSet = new ObjectSet<>();
+        chain.each(chainSet::add);
+
+        for (Planet other : content.planets()) {
+            if (other.solarSystem != root) continue;
+
+            previewVisibility.put(other, other.visible);
+            other.visible = chainSet.contains(other);
+        }
+
+        for (int i = 0; i < chain.size; i++) {
+            Planet node = chain.get(i);
+            previewSavedChildren.put(node, node.children.copy());
+
+            if (i < chain.size - 1) {
+                node.children.clear();
+                node.children.add(chain.get(i + 1));
+            } else {
+                node.children.clear();
+            }
+        }
+
+        previewSavedPlanetPos.set(planet.position);
+        previewSavedStarPos.set(root.position);
+        previewSavedRootClip = root.clipRadius;
+        planet.position.setZero();
+
+        for (int i = 0; i < chain.size - 1; i++) {
+            Planet node = chain.get(i);
+            if (node == root) continue;
+            previewClipRadii.put(node, node.clipRadius);
+            previewPositions.put(node, new Vec3().set(node.position));
+            node.clipRadius = 0.001f;
+            node.position.set(1e6f, 1e6f, 1e6f);
+        }
+
+        if (planet == root) {
+            root.position.setZero();
+        } else {
+            setPreviewLightPosition(planet, root);
+            root.clipRadius = 0.001f;
+        }
+    }
+
+    void endPlanetPreview(Planet planet) {
+        Planet root = planet.solarSystem;
+
+        previewSavedChildren.each((node, children) -> {
+            node.children.clear();
+            node.children.addAll(children);
+        });
+        previewClipRadii.each((node, clip) -> node.clipRadius = clip);
+        previewPositions.each((node, pos) -> node.position.set(pos));
+
+        planet.position.set(previewSavedPlanetPos);
+        root.position.set(previewSavedStarPos);
+        root.clipRadius = previewSavedRootClip;
+
+        previewVisibility.each((other, visible) -> other.visible = visible);
+
+        previewSavedChildren.clear();
+        previewClipRadii.clear();
+        previewPositions.clear();
+        previewVisibility.clear();
+    }
+
+    void ensurePlanetMesh(Planet planet) {
+        if (planet.mesh == null && planet.meshLoader != null) {
+            planet.mesh = planet.meshLoader.get();
         }
     }
 
@@ -471,7 +622,10 @@ public class StarMapDialog extends BaseDialog {
 
     @Nullable FrameBuffer getPlanetPreviewBuffer(Planet planet, int size) {
         if (planet.mesh == null || size < 1) return null;
-        if (!selectingDestination && !planet.visible) return null;
+        if (!selectingDestination && !planet.visible && !StarMapPlanets.has(planet)) return null;
+
+        ensurePlanetMesh(planet);
+        if (planet.mesh == null) return null;
 
         if (mobile && Time.timeSinceMillis(lastPreviewClearTime) > 2000 && planetPreviews.size > maxPlanetPreviewsMobile) {
             Seq<PlanetPreviewKey> keys = planetPreviews.orderedKeys().copy();
@@ -481,26 +635,105 @@ public class StarMapDialog extends BaseDialog {
             lastPreviewClearTime = Time.millis();
         }
 
-        PlanetPreviewKey key = new PlanetPreviewKey(planet, size);
+        PlanetPreviewKey key = new PlanetPreviewKey(planet, size, previewCamScale(planet), previewFadeStart(planet), previewFadeEnd(planet), previewViewPitch(planet), previewViewYaw(planet));
         if (!planetPreviews.containsKey(key)) {
-            planetPreviews.put(key, createPlanetPreviewBuffer(planet, size));
+            FrameBuffer buffer = createPlanetPreviewBuffer(planet, size);
+            if (buffer != null) {
+                planetPreviews.put(key, buffer);
+            }
         }
 
         return planetPreviews.get(key);
     }
 
-    FrameBuffer createPlanetPreviewBuffer(Planet planet, int size) {
+    @Nullable FrameBuffer createPlanetPreviewBuffer(Planet planet, int size) {
+        size = clampPreviewBufferSize(size);
+        if (size < 1) return null;
+
         Draw.flush();
 
         FrameBuffer buffer = new FrameBuffer(size, size);
         buffer.begin(Color.clear);
 
-        setupPlanetPreview(planet, size);
-        renderer.planets.render(planetPreview);
+        float savedRotateTime = planet.rotateTime;
+        float savedOrbitTime = planet.orbitTime;
+
+        beginPlanetPreview(planet);
+        try {
+            setupPlanetPreview(planet, size);
+            planet.rotateTime = Float.MAX_VALUE;
+            planet.orbitTime = Float.MAX_VALUE;
+            renderer.planets.render(planetPreview);
+        } catch (Exception e) {
+            buffer.end();
+            buffer.dispose();
+            return null;
+        } finally {
+            planet.rotateTime = savedRotateTime;
+            planet.orbitTime = savedOrbitTime;
+            endPlanetPreview(planet);
+        }
 
         buffer.end();
         Draw.flush();
-        return buffer;
+
+        float fadeStart = previewFadeStart(planet);
+        float fadeEnd = previewFadeEnd(planet);
+        return PlanetPreviewPostProcess.apply(buffer, fadeStart, fadeEnd);
+    }
+
+    float previewFadeStart(Planet planet){
+        StarMapPlanetData data = StarMapPlanets.get(planet);
+        return data == null ? 1f : data.fadeStartRadius;
+    }
+
+    float previewFadeEnd(Planet planet){
+        StarMapPlanetData data = StarMapPlanets.get(planet);
+        return data == null ? 1f : data.fadeEndRadius;
+    }
+
+    float previewViewPitch(Planet planet) {
+        StarMapPlanetData data = StarMapPlanets.get(planet);
+        return data == null ? 0f : data.viewPitch;
+    }
+
+    float previewViewYaw(Planet planet) {
+        StarMapPlanetData data = StarMapPlanets.get(planet);
+        return data == null ? 0f : data.viewYaw;
+    }
+
+    void applyPreviewCamPos(Planet planet) {
+        Tmp.v33.set(0f, camLength, previewCamTilt);
+
+        float rad = previewSunAngle(planet) * Mathf.degRad;
+        Tmp.v31.set(Mathf.cos(rad), 0f, -Mathf.sin(rad)).nor();
+
+        float yaw = previewViewYaw(planet);
+        if (!Mathf.zero(yaw)) {
+            Tmp.v33.rotate(Tmp.v31, yaw);
+        }
+
+        float pitch = previewViewPitch(planet);
+        if (!Mathf.zero(pitch)) {
+            Tmp.v32.set(Tmp.v31).crs(Vec3.Y).nor();
+            if (Tmp.v32.len2() < 1e-4f) Tmp.v32.set(1f, 0f, 0f);
+            Tmp.v33.rotate(Tmp.v32, pitch);
+        }
+
+        planetPreview.camPos.set(Tmp.v33);
+    }
+
+    static final float previewCamTilt = 0.08f;
+
+    float previewCamScale(Planet planet) {
+        StarMapPlanetData data = StarMapPlanets.get(planet);
+        if (data == null || data.camScale <= 0f) return 1f;
+        return data.camScale;
+    }
+
+    int clampPreviewBufferSize(float drawPixels) {
+        int max = mobile ? maxPlanetPreviewBufferSizeMobile : maxPlanetPreviewBufferSize;
+        return Math.max(minPlanetPreviewBufferSize, Math.min(max, Math.round(drawPixels)));
     }
 
     void setupPlanetPreview(Planet planet, int size) {
@@ -511,35 +744,100 @@ public class StarMapDialog extends BaseDialog {
         planetPreview.drawSkybox = false;
         planetPreview.alwaysDrawAtmosphere = true;
         planetPreview.uiAlpha = 0f;
-        planetPreview.zoom = 1f;
+        float camScale = previewCamScale(planet);
+        planetPreview.zoom = Math.max(0.15f, 1f + camLength * (camScale - 1f) / 2f);
         planetPreview.renderer = null;
         planetPreview.otherCamPos = null;
         planetPreview.otherCamAlpha = 0f;
-        planetPreview.camPos.set(0f, camLength, 0.1f);
+        applyPreviewCamPos(planet);
     }
 
     static final class PlanetPreviewKey {
         final Planet planet;
         final int size;
+        final float camScale;
+        final float fadeStart;
+        final float fadeEnd;
+        final float viewPitch;
+        final float viewYaw;
 
-        PlanetPreviewKey(Planet planet, int size) {
+        PlanetPreviewKey(Planet planet, int size, float camScale, float fadeStart, float fadeEnd, float viewPitch, float viewYaw) {
             this.planet = planet;
             this.size = size;
+            this.camScale = camScale;
+            this.fadeStart = fadeStart;
+            this.fadeEnd = fadeEnd;
+            this.viewPitch = viewPitch;
+            this.viewYaw = viewYaw;
         }
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof PlanetPreviewKey other && other.planet == planet && other.size == size;
+            return obj instanceof PlanetPreviewKey other
+                    && other.planet == planet
+                    && other.size == size
+                    && Float.compare(other.camScale, camScale) == 0
+                    && Float.compare(other.fadeStart, fadeStart) == 0
+                    && Float.compare(other.fadeEnd, fadeEnd) == 0
+                    && Float.compare(other.viewPitch, viewPitch) == 0
+                    && Float.compare(other.viewYaw, viewYaw) == 0;
         }
 
         @Override
         public int hashCode() {
-            return planet.hashCode() * 31 + size;
+            return planet.hashCode() * 31 + size * 17 + Float.floatToIntBits(camScale) * 13
+                    + Float.floatToIntBits(fadeStart) * 7 + Float.floatToIntBits(fadeEnd)
+                    + Float.floatToIntBits(viewPitch) * 5 + Float.floatToIntBits(viewYaw) * 3;
         }
     }
 
-    void drawPlanetFallback(float px, float py, float size, Planet planet, float alpha){
-        float radius = size / 2f;
+    void buildHighlightRegion(HexCoord center, int hexSize) {
+        highlightHexes.clear();
+        highlightHexKeys.clear();
+        HexCoord.eachWithin(center, hexSize, hex -> {
+            highlightHexes.add(new HexCoord(hex.a, hex.b, hex.c));
+            highlightHexKeys.add(HexCoord.key(hex));
+        });
+    }
+
+    void buildHighlightRegion(HexCoord single) {
+        highlightHexes.clear();
+        highlightHexKeys.clear();
+        highlightHexes.add(new HexCoord(single.a, single.b, single.c));
+        highlightHexKeys.add(HexCoord.key(single));
+    }
+
+    void drawHexRegionFill(float offsetX, float offsetY, Color color, float fillAlpha) {
+        for (int i = 0; i < highlightHexes.size; i++) {
+            HexCoord hex = highlightHexes.get(i);
+            hexGrid.hexToWorld(hex, offsetX, offsetY, Tmp.v1);
+            Draw.color(color, fillAlpha);
+            Fill.poly(Tmp.v1.x, Tmp.v1.y, 6, hexGrid.size, hexGrid.rotation);
+        }
+    }
+
+    void drawHexRegionOutline(float offsetX, float offsetY) {
+        float rot = hexGrid.rotation;
+        float r = hexGrid.size;
+        for (int h = 0; h < highlightHexes.size; h++) {
+            HexCoord hex = highlightHexes.get(h);
+            hexGrid.hexToWorld(hex, offsetX, offsetY, Tmp.v1);
+            float cx = Tmp.v1.x, cy = Tmp.v1.y;
+            for (int i = 0; i < 6; i++) {
+                int[] dir = HexCoord.neighbors[HexCoord.edgeNeighbor[i]];
+                if (highlightHexKeys.contains(HexCoord.key(hex.a + dir[0], hex.b + dir[1], hex.c + dir[2]))) continue;
+                float a1 = (rot + i * 60f) * Mathf.degRad;
+                float a2 = (rot + (i + 1) * 60f) * Mathf.degRad;
+                Lines.line(
+                        cx + Mathf.cos(a1) * r, cy + Mathf.sin(a1) * r,
+                        cx + Mathf.cos(a2) * r, cy + Mathf.sin(a2) * r
+                );
+            }
+        }
+    }
+
+    void drawPlanetFallback(float px, float py, float drawSize, Planet planet, float alpha){
+        float radius = drawSize / 2f;
 
         Draw.z(1f);
         Draw.color(planet.iconColor, alpha * 0.85f);
@@ -552,6 +850,15 @@ public class StarMapDialog extends BaseDialog {
         float isize = radius * 1.6f;
         Draw.color(Color.white, alpha);
         Draw.rect(Icon.planet.getRegion(), px, py, isize, isize);
+    }
+
+    void drawPreviewDebugBorder(float px, float py, float drawSize, float alpha){
+        if(!previewDebug) return;
+
+        Draw.z(1.05f);
+        Lines.stroke(Scl.scl(1f), previewDebugBorderColor);
+        Draw.alpha(alpha);
+        Lines.rect(px - drawSize / 2f, py - drawSize / 2f, drawSize, drawSize);
     }
 
     void drawSpaceBackground(float viewWidth, float viewHeight, float panX, float panY, float scaleX, float scaleY, float alpha){
@@ -606,18 +913,17 @@ public class StarMapDialog extends BaseDialog {
                     if(moved || button != KeyCode.mouseLeft) return;
 
                     updateHoverHex(x, y);
+                    selectedHex = hoverHex == null ? null : new HexCoord(hoverHex.a, hoverHex.b, hoverHex.c);
                     Planet planet = hexPlanets.planetAt(hoverHex);
 
                     if (planet != null && StarMapPlanets.has(planet)) {
                         currentPlanet = planet;
-                        updateSelectedPlanet();
                     } else if (!selectingDestination && planet != null) {
                         currentPlanet = planet;
-                        updateSelectedPlanet();
-                    } else if (planet == null) {
+                    } else {
                         currentPlanet = null;
-                        updateSelectedPlanet();
                     }
+                    updateSelectedPlanet();
                 }
 
                 @Override
@@ -656,6 +962,34 @@ public class StarMapDialog extends BaseDialog {
         }
 
         void clamp(){
+        }
+
+        @Override
+        public @Nullable Element hit(float x, float y, boolean touchable){
+            if(touchable && this.touchable == Touchable.disabled) return null;
+
+            Element[] childrenArray = getChildren().items;
+            for(int i = getChildren().size - 1; i >= 0; i--){
+                Element child = childrenArray[i];
+                if(!child.visible) continue;
+                child.parentToLocalCoordinates(Tmp.v2.set(x, y));
+                Element childHit = child.hit(Tmp.v2.x, Tmp.v2.y, touchable);
+                if(childHit != null) return childHit;
+            }
+
+            if(!visible) return null;
+            if(touchable && this.touchable != Touchable.enabled) return null;
+
+            float sx = scaleX, sy = scaleY;
+            if(sx <= 0f) sx = 1f;
+            if(sy <= 0f) sy = 1f;
+
+            float halfW = width * 0.5f / sx;
+            float halfH = height * 0.5f / sy;
+            float ox = originX + translation.x;
+            float oy = originY + translation.y;
+
+            return x >= ox - halfW && x < ox + halfW && y >= oy - halfH && y < oy + halfH ? this : null;
         }
 
         @Override
@@ -789,36 +1123,39 @@ public class StarMapDialog extends BaseDialog {
         }
 
         void drawPlanetHexGlow(float offsetX, float offsetY){
-            HexCoord selectedHex = selectedHex();
+            StarMapPlanetData selectedData = selectedHex() == null ? null : hexPlanets.dataAt(selectedHex());
+            HexCoord sectorHex = currentSectorHex();
 
             Draw.z(0.05f);
             for(StarMapPlanetData data : StarMapPlanets.all){
-                HexCoord hex = hexPlanets.planetCoord(data);
-                if(selectedHex != null && hex.equals(selectedHex)) continue;
-                if(currentSectorHex() != null && hex.equals(currentSectorHex())) continue;
+                HexCoord.eachWithin(data.hexCoord(), data.hexSize, hex -> {
+                    if(selectedData == data) return;
+                    if(sectorHex != null && data.occupies(sectorHex)) return;
 
-                hexGrid.hexToWorld(hex, offsetX, offsetY, Tmp.v1);
-                Draw.color(Color.white, parentAlpha * 0.08f);
-                Fill.poly(Tmp.v1.x, Tmp.v1.y, 6, hexGrid.size, hexGrid.rotation);
+                    hexGrid.hexToWorld(hex, offsetX, offsetY, Tmp.v1);
+                    Draw.color(Color.white, parentAlpha * 0.08f);
+                    Fill.poly(Tmp.v1.x, Tmp.v1.y, 6, hexGrid.size, hexGrid.rotation);
+                });
             }
             Draw.reset();
         }
 
         void drawCurrentSectorHighlight(float offsetX, float offsetY) {
-            HexCoord hex = currentSectorHex();
-            if (hex == null) return;
+            Sector sector = selectingDestination ? selectFrom : (state.isCampaign() ? state.rules.sector : null);
+            if (sector == null) return;
 
-            HexCoord selected = selectedHex();
-            if (selected != null && hex.equals(selected)) return;
+            StarMapPlanetData data = StarMapPlanets.get(sector.planet);
+            if (data == null) return;
 
-            hexGrid.hexToWorld(hex, offsetX, offsetY, Tmp.v1);
+            StarMapPlanetData selectedData = selectedHex() == null ? null : hexPlanets.dataAt(selectedHex());
+            if (selectedData == data) return;
 
             Draw.z(0.12f);
-            Draw.color(Pal.heal, parentAlpha * 0.35f);
-            Fill.poly(Tmp.v1.x, Tmp.v1.y, 6, hexGrid.size, hexGrid.rotation);
+            buildHighlightRegion(data.hexCoord(), data.hexSize);
+            drawHexRegionFill(offsetX, offsetY, Pal.heal, parentAlpha * 0.35f);
             Lines.stroke(hexGrid.lineWidth * 2f, Pal.heal);
             Draw.alpha(parentAlpha * 0.85f);
-            Lines.poly(Tmp.v1.x, Tmp.v1.y, 6, hexGrid.size, hexGrid.rotation);
+            drawHexRegionOutline(offsetX, offsetY);
             Draw.reset();
         }
 
@@ -826,19 +1163,23 @@ public class StarMapDialog extends BaseDialog {
             HexCoord selectedHex = selectedHex();
             if(selectedHex == null) return;
 
-            hexGrid.hexToWorld(selectedHex, offsetX, offsetY, Tmp.v1);
+            StarMapPlanetData data = hexPlanets.dataAt(selectedHex);
 
             Draw.z(0.15f);
-            Draw.color(Pal.accent, parentAlpha * 0.4f);
-            Fill.poly(Tmp.v1.x, Tmp.v1.y, 6, hexGrid.size, hexGrid.rotation);
+            if(data != null){
+                buildHighlightRegion(data.hexCoord(), data.hexSize);
+            }else{
+                buildHighlightRegion(selectedHex);
+            }
+            drawHexRegionFill(offsetX, offsetY, Pal.accent, parentAlpha * 0.4f);
             Lines.stroke(hexGrid.lineWidth * 2f, Pal.accent);
             Draw.alpha(parentAlpha);
-            Lines.poly(Tmp.v1.x, Tmp.v1.y, 6, hexGrid.size, hexGrid.rotation);
+            drawHexRegionOutline(offsetX, offsetY);
             Draw.reset();
         }
 
         @Nullable HexCoord selectedHex(){
-            return currentPlanet == null ? null : hexPlanets.planetCoord(currentPlanet);
+            return StarMapDialog.this.selectedHex;
         }
 
         void drawPlanet(StarMapPlanetData data, float offsetX, float offsetY){
@@ -846,18 +1187,24 @@ public class StarMapDialog extends BaseDialog {
             hexGrid.hexToWorld(hexPlanets.planetCoord(data), offsetX, offsetY, Tmp.v1);
             float px = Tmp.v1.x, py = Tmp.v1.y;
             float size = Scl.scl(planet.radius) * data.starmapSize;
-            int texSize = (int) Math.max(hexGrid.size, Mathf.ceil(size) * hexGrid.size);
+            float drawSize = size * hexGrid.size;
+            int texSize = clampPreviewBufferSize(drawSize);
             float drawAlpha = parentAlpha * (selectingDestination && planet == selectFromPlanet() ? 0.55f : 1f);
 
             Draw.z(1f);
             FrameBuffer preview = getPlanetPreviewBuffer(planet, texSize);
             if (preview != null) {
                 Draw.color(Color.white, drawAlpha);
-                Draw.rect(Draw.wrap(preview.getTexture()), px, py, size * hexGrid.size, -size * hexGrid.size);
+                if (Mathf.zero(data.viewRotation)) {
+                    Draw.rect(Draw.wrap(preview.getTexture()), px, py, drawSize, -drawSize);
+                } else {
+                    Draw.rect(Draw.wrap(preview.getTexture()), px, py, drawSize, -drawSize, data.viewRotation);
+                }
             } else {
-                drawPlanetFallback(px, py, size * hexGrid.size / 2f, planet, drawAlpha);
+                drawPlanetFallback(px, py, drawSize, planet, drawAlpha);
             }
 
+            drawPreviewDebugBorder(px, py, drawSize, drawAlpha);
             Draw.reset();
         }
 

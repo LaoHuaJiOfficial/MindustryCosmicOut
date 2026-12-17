@@ -58,7 +58,15 @@ public class StarMapScanner {
         int axis0 = entry.getInt("axis0", 0);
         int axis120 = entry.getInt("axis120", 0);
         float size = entry.getFloat("size", 1.5f);
+        float camScale = entry.getFloat("camScale", 1f);
+        int hexSize = Math.max(1, entry.getInt("hexSize", 1));
 
-        StarMapPlanets.register(planet, axis0, axis120, size);
+        float fadeStartRadius = entry.getFloat("fadeStartRadius", 1f);
+        float fadeEndRadius = entry.getFloat("fadeEndRadius", 1f);
+        float viewPitch = entry.getFloat("viewPitch", 0f);
+        float viewYaw = entry.getFloat("viewYaw", 0f);
+        float viewRotation = entry.getFloat("viewRotation", 0f);
+
+        StarMapPlanets.register(planet, axis0, axis120, size, camScale, hexSize, fadeStartRadius, fadeEndRadius, viewPitch, viewYaw, viewRotation);
     }
 }

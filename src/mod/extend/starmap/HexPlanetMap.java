@@ -1,6 +1,7 @@
 package mod.extend.starmap;
 
 import arc.struct.StringMap;
+import arc.util.Log;
 import arc.util.Nullable;
 import mindustry.type.Planet;
 
@@ -12,8 +13,14 @@ public class HexPlanetMap {
     public void rebuild() {
         map.clear();
         for (StarMapPlanetData data : StarMapPlanets.all) {
-            HexCoord hex = data.hexCoord();
-            map.put(HexCoord.key(hex), data.planet.name);
+            HexCoord center = data.hexCoord();
+            HexCoord.eachWithin(center, data.hexSize, hex -> {
+                String key = HexCoord.key(hex);
+                if (map.containsKey(key)) {
+                    Log.warn("[CosmicOut] Starmap hex @ claimed by multiple planets.", key);
+                }
+                map.put(key, data.planet.name);
+            });
         }
     }
 
@@ -30,5 +37,10 @@ public class HexPlanetMap {
         if (hex == null) return null;
         String name = map.get(HexCoord.key(hex));
         return name == null ? null : content.planet(name);
+    }
+
+    public @Nullable StarMapPlanetData dataAt(@Nullable HexCoord hex) {
+        Planet planet = planetAt(hex);
+        return StarMapPlanets.get(planet);
     }
 }
