@@ -1,4 +1,4 @@
-type: ItemLaunchPad
+type: SectorItemLaunchPad
 category: effect
 buildVisibility: notLegacyLaunchPadOnly
 requirements: []

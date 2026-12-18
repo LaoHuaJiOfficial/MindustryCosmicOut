@@ -1,4 +1,4 @@
-type: ItemLandingPad
+type: SectorItemLandingPad
 category: effect
 buildVisibility: notLegacyLaunchPadOnly
 requirements: []

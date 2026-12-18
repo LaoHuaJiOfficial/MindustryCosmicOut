@@ -1,4 +1,4 @@
-type: LiquidLaunchPad
+type: SectorLiquidLaunchPad
 category: effect
 buildVisibility: notLegacyLaunchPadOnly
 requirements: []

@@ -1,4 +1,4 @@
-type: LiquidLandingPad
+type: SectorLiquidLandingPad
 category: effect
 buildVisibility: notLegacyLaunchPadOnly
 requirements: []

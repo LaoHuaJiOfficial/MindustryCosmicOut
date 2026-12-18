@@ -1,4 +1,4 @@
-type: PayloadLaunchPad
+type: SectorPayloadLaunchPad
 category: effect
 buildVisibility: notLegacyLaunchPadOnly
 requirements: []

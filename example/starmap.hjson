@@ -1,9 +1,22 @@
 planets: [
-  { name: sun, axis0: 0, axis120: 0 }
-  { name: erekir, axis0: 2, axis120: 0 }
-  { name: gier, axis0: 2, axis120: 3, size: 16 }
-  { name: notva, axis0: -1, axis120: 2, size: 16 }
-  { name: tantros, axis0: 3, axis120: 2 }
-  { name: serpulo, axis0: -4, axis120: 1 }
-  { name: verilus, axis0: -5, axis120: -2, size: 16 }
+  { name: sun, axis0: 0, axis120: 0, size: 3 }
+  { name: erekir, axis0: 6, axis120: -1, size: 1 }
+  { name: serpulo, axis0: 4, axis120: -12, size: 2 }
+  { name: tantros, axis0: -5, axis120: -1, size: 1, sprite: liquid-water }
+  { name: verilus, axis0: -13, axis120: -4 }
+  { name: gier, axis0: -6, axis120: -3 }
+  { name: notva, axis0: -9, axis120: -4 }
+  { name: exogenesis-tauTiamas, axis0: -14, axis120: 8, size: 2, camScale: 3, renderSize: 10 }
+
+  { name: omaloon-omaloon, axis0: 29, axis120: 7 }
+  { name: omaloon-glasmore, axis0: 23, axis120: 9 }
+  { name: omaloon-purpura, axis0: 39, axis120: -4 }
+  { name: omaloon-omaloon-asteroid-belt, axis0: 29, axis120: 7 }
+
+  { name: exogenesis-zetaTitanus, axis0: 6, axis120: 3 }
+  { name: exogenesis-hadroxa, axis0: 2, axis120: 3 }
+  { name: exogenesis-vanstar, axis0: 4, axis120: 3 }
+  { name: exogenesis-siran, axis0: 10, axis120: 3 }
+  { name: exogenesis-siranFake, axis0: 10, axis120: 5 }
+  { name: exogenesis-axin, axis0: 7, axis120: 1 }
 ]

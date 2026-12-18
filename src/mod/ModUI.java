@@ -8,9 +8,9 @@ import arc.scene.ui.layout.Table;
 import mindustry.gen.Icon;
 import mindustry.type.Sector;
 import mindustry.ui.dialogs.PlanetDialog;
-import mod.extend.PlanetLogisticsStatsDialog;
-import mod.extend.SectorLogisticsStatsDialog;
-import mod.extend.StarMapDialog;
+import mod.ui.PlanetLogisticsStatsDialog;
+import mod.ui.SectorLogisticsStatsDialog;
+import mod.ui.StarMapDialog;
 
 import static mindustry.Vars.ui;
 import static mindustry.ui.dialogs.PlanetDialog.Mode.look;
@@ -25,29 +25,30 @@ public class ModUI {
         sectorLogisticsStats = new SectorLogisticsStatsDialog();
         planetLogisticsStats = new PlanetLogisticsStatsDialog();
 
-        ui.planet.shown(() -> {
-            insertStarMapButton();
+        Table stable = ui.planet.sectorTop;
+        Element[] patchedStatsButton = {null};
+        stable.update(() -> {
+            Element result = stable.find(e -> e instanceof TextButton b && Core.bundle.get("stats").contentEquals(b.getText()));
+            if (result == null || result == patchedStatsButton[0]) return;
+            patchedStatsButton[0] = result;
 
-            Table stable = ui.planet.sectorTop;
-            stable.update(() -> {
-                Element result = stable.find(e -> e instanceof TextButton b && Core.bundle.get("stats").contentEquals(b.getText()));
-                if (result == null) return;
-                boolean first = true;
-                for (var listener: result.getListeners()) {
-                    if (listener instanceof ClickListener) {
-                        if (first) {
-                            first = false;
-                            continue;
-                        }
-                        result.removeListener(listener);
+            boolean first = true;
+            var listeners = result.getListeners().copy();
+            for (var listener : listeners) {
+                if (listener instanceof ClickListener) {
+                    if (first) {
+                        first = false;
+                        continue;
                     }
+                    result.removeListener(listener);
                 }
-                result.clicked(() -> {
-                    Sector sector = ui.planet.selected;
-                    if (sector != null) sectorLogisticsStats.show(sector);
-                });
+            }
+            result.clicked(() -> {
+                Sector sector = ui.planet.selected;
+                if (sector != null) sectorLogisticsStats.show(sector);
             });
         });
+        ui.planet.shown(ModUI::insertStarMapButton);
         ui.planet.resized(ModUI::insertStarMapButton);
     }
 
